@@ -1,0 +1,5 @@
+# dsh-update-orchestrator: inserts one Host row that registers the maintenance tool
+# and the loopback control route.
+- insert:
+    - id: dsh-update-orchestrator
+      name: 'dsh-update-orchestrator'
