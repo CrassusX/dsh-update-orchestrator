@@ -219,20 +219,34 @@ test('manual updates (e.g. dshmarket self-update) are reported but never applied
   assert.match(formatReport(report), /dshmarket.*1\.88\.2.*1\.88\.3/s);
 });
 
-test('git-source update is treated as a normal auto-update entry', async () => {
+test('git-source and dshmarket updates are reported as manual, never auto-applied', async () => {
   const backend = happyBackend({
-    listPlugins: async () => ({ plugins: [{ name: 'git-plugin', version: '3.1.1', source: 'git' }] }),
+    listPlugins: async () => ({ plugins: [
+      { name: 'plug-a', version: '1.0.0' },
+      { name: 'git-plugin', version: '3.1.1' },
+      { name: 'dshmarket', version: '1.88.2' },
+    ] }),
     checkUpdates: async () => ({
-      checked: 1,
-      packages: [{ name: 'git-plugin', source: 'git', installedVersion: '3.1.1', latestVersion: '3.2.0' }],
+      checked: 3,
+      packages: [{ name: 'plug-a', installedVersion: '1.0.0', latestVersion: '1.1.0' }],
+      manualUpdates: [
+        { name: 'git-plugin', from: 'a5655d9e', to: '913ed9e', reason: 'git source: update via Market page' },
+        { name: 'dshmarket', from: '1.88.2', to: '1.88.3', reason: 'update from Market page' },
+      ],
     }),
-    updatePlugin: async () => ({ ok: true, installedVersion: '3.2.0' }),
+    updatePlugin: async (name) => {
+      if (name !== 'plug-a') throw new Error(`${name} must not be auto-updated`);
+      return { ok: true, installedVersion: '1.1.0' };
+    },
   });
   const report = await runMaintenance({ backend, config: baseConfig });
-  const entry = report.updates.find((u) => u.name === 'git-plugin');
-  assert.equal(entry.action, 'updated');
-  assert.equal(entry.installedVersion, '3.2.0');
+  assert.equal(report.manualUpdates.length, 2);
+  assert.ok(!report.updates.some((u) => u.name === 'git-plugin' && u.action === 'updated'));
+  assert.ok(!report.updates.some((u) => u.name === 'dshmarket' && u.action === 'updated'));
   assert.equal(report.summary.plugins.updated, 1);
+  const text = formatReport(report);
+  assert.match(text, /git-plugin.*a5655d9e.*913ed9e/s);
+  assert.match(text, /dshmarket.*1\.88\.2.*1\.88\.3/s);
 });
 
 test('applyRestartPrompt records accepted / declined / degraded without touching main report', () => {
