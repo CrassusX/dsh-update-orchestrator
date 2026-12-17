@@ -11,6 +11,10 @@ import {
   formatReport,
   writeReport,
   readLastReport,
+  applyRestartPrompt,
+  restartPromptHint,
+  DEFAULT_CHECK_INTERVAL_MS,
+  DEFAULT_RESTART_PROMPT_TIMEOUT_MS,
 } from '../lib/core.js';
 
 const baseConfig = { allowRestart: true, updateDsh: true, lockStaleMs: 600000 };
@@ -192,6 +196,69 @@ test('report persists and formats', async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('manual updates (e.g. dshmarket self-update) are reported but never applied', async () => {
+  const backend = happyBackend({
+    checkUpdates: async () => ({
+      checked: 3,
+      packages: [{ name: 'plug-a', installedVersion: '1.0.0', latestVersion: '1.1.0' }],
+      manualUpdates: [{ name: 'dshmarket', from: '1.88.2', to: '1.88.3', reason: 'update from Market page' }],
+    }),
+    updatePlugin: async (name) => {
+      if (name === 'dshmarket') throw new Error('should never update dshmarket');
+      return { ok: true, installedVersion: '1.1.0' };
+    },
+  });
+  const report = await runMaintenance({ backend, config: baseConfig });
+  assert.equal(report.manualUpdates.length, 1);
+  assert.equal(report.manualUpdates[0].name, 'dshmarket');
+  assert.ok(!report.updates.some((u) => u.name === 'dshmarket'), 'dshmarket must not be auto-updated');
+  assert.equal(report.summary.plugins.updated, 1);
+  assert.match(formatReport(report), /Manual updates \(not applied automatically\)/);
+  assert.match(formatReport(report), /dshmarket.*1\.88\.2.*1\.88\.3/s);
+});
+
+test('git-source update is treated as a normal auto-update entry', async () => {
+  const backend = happyBackend({
+    listPlugins: async () => ({ plugins: [{ name: 'git-plugin', version: '3.1.1', source: 'git' }] }),
+    checkUpdates: async () => ({
+      checked: 1,
+      packages: [{ name: 'git-plugin', source: 'git', installedVersion: '3.1.1', latestVersion: '3.2.0' }],
+    }),
+    updatePlugin: async () => ({ ok: true, installedVersion: '3.2.0' }),
+  });
+  const report = await runMaintenance({ backend, config: baseConfig });
+  const entry = report.updates.find((u) => u.name === 'git-plugin');
+  assert.equal(entry.action, 'updated');
+  assert.equal(entry.installedVersion, '3.2.0');
+  assert.equal(report.summary.plugins.updated, 1);
+});
+
+test('applyRestartPrompt records accepted / declined / degraded without touching main report', () => {
+  const report = {
+    schemaVersion: 1, runId: 'x', status: 'completed', finalState: 'up-to-date',
+    steps: { market: { name: 'market', status: 'ok', detail: null }, plugins: { name: 'plugins', status: 'ok', detail: null }, dsh: { name: 'dsh', status: 'up-to-date', detail: null }, restart: { name: 'restart', status: 'skipped', detail: null } },
+    summary: { plugins: { total: 1, checked: 1, updatable: 0, updated: 0, upToDate: 1, failed: 0, skipped: 0 } },
+    updates: [], manualUpdates: [], restartPrompt: { status: 'not-asked', choice: null, detail: null }, errors: [],
+  };
+  const snapshot = JSON.stringify({ steps: report.steps, summary: report.summary, updates: report.updates, errors: report.errors });
+  applyRestartPrompt(report, { status: 'accepted', choice: 'immediate', detail: 'quit and reopen DSH' });
+  assert.equal(report.restartPrompt.status, 'accepted');
+  assert.equal(report.restartPrompt.choice, 'immediate');
+  assert.match(restartPromptHint(report), /quit and reopen DSH/);
+  assert.equal(JSON.stringify({ steps: report.steps, summary: report.summary, updates: report.updates, errors: report.errors }), snapshot, 'main report must not change');
+  applyRestartPrompt(report, { status: 'degraded', detail: 'no agent' });
+  assert.equal(report.restartPrompt.status, 'degraded');
+  assert.match(restartPromptHint(report), /Restart hint: no agent/);
+  applyRestartPrompt(report, { status: 'declined', choice: 'later' });
+  assert.equal(report.restartPrompt.status, 'declined');
+  assert.equal(restartPromptHint(report), '');
+});
+
+test('defaults for periodic interval and prompt timeout are sane', () => {
+  assert.equal(DEFAULT_CHECK_INTERVAL_MS, 6 * 60 * 60 * 1000);
+  assert.equal(DEFAULT_RESTART_PROMPT_TIMEOUT_MS, 60000);
 });
 
 async function runMaintenanceLike() {
